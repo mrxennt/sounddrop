@@ -1,0 +1,16 @@
+*.iml
+.gradle/
+/local.properties
+
+# Signing material and build artifacts stay local
+keystore.properties
+keystore/
+releases/
+build.log
+/.idea/
+.DS_Store
+build/
+/captures
+.externalNativeBuild
+.cxx
+local.properties
