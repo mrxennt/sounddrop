@@ -21,6 +21,12 @@ class ImportException(message: String) : Exception(message)
 /** A failed HTTP call, kept as IOException so the retry policy treats it as transient. */
 class ImportHttpException(val code: Int, message: String) : IOException(message)
 
+/** One URL that may hold a post's media; [audioOnly] media is saved as-is. */
+data class MediaCandidate(val url: String, val audioOnly: Boolean, val label: String)
+
+/** Where a finished download ended up, and what it holds. */
+data class MediaDownload(val file: File, val url: String, val audioOnly: Boolean, val label: String)
+
 /** Everything needed to save one sound. */
 data class Track(
     val videoUrl: String?,
@@ -32,9 +38,20 @@ data class Track(
     val canonicalUrl: String,
     val caption: String = "",
     val authorId: String = "",
-    val source: String = "tiktok"
+    val source: String = "tiktok",
+    val candidates: List<MediaCandidate> = emptyList()
 ) {
     val hasMedia: Boolean get() = videoUrl != null || audioUrl != null
+
+    /** Primary media first, then every alternate, with repeats removed. */
+    fun orderedCandidates(): List<MediaCandidate> {
+        val all = buildList {
+            videoUrl?.let { add(MediaCandidate(it, audioOnly = false, label = "video")) }
+            audioUrl?.let { add(MediaCandidate(it, audioOnly = true, label = "audio")) }
+            addAll(candidates)
+        }
+        return all.filter { it.url.startsWith("http") }.distinctBy { it.url }
+    }
 }
 
 /** One way of turning a link into a [Track]. */
@@ -65,6 +82,13 @@ class MediaResolver(
     )
 
     private val strategies = strategies
+
+    /** Header set used for one download attempt. */
+    private data class HeaderProfile(val name: String, val userAgent: String, val referer: String?)
+
+    /** Asked for fresh media URLs when the page's own ones get refused. */
+    private val mirror: TikwmStrategy =
+        strategies.filterIsInstance<TikwmStrategy>().firstOrNull() ?: TikwmStrategy(client)
 
     private val _attempts = MutableStateFlow<List<Attempt>>(emptyList())
     val attempts: StateFlow<List<Attempt>> = _attempts.asStateFlow()
@@ -160,15 +184,79 @@ class MediaResolver(
 
     // ---------------------------------------------------------------- downloads
 
+    /**
+     * Downloads whatever holds the sound for [track], trying every URL the
+     * source offered before giving up.
+     *
+     * TikTok hands the page an already-signed media URL, and that URL answers
+     * 403 to anything but the exact session that asked for it. When every
+     * candidate is refused, the mirror is asked for a fresh URL and the
+     * download is retried instead of failing the whole import.
+     */
+    suspend fun downloadMedia(
+        track: Track,
+        dest: File,
+        onProgress: (Float) -> Unit = {}
+    ): MediaDownload = withContext(Dispatchers.IO) {
+        val failures = mutableListOf<String>()
+
+        attemptDownloads(track.orderedCandidates(), dest, onProgress, failures)
+            ?.let { return@withContext it }
+
+        if (MediaResolver.isTikTok(track.canonicalUrl)) {
+            val fresh = runCatching { mirror.mediaOnly(track.canonicalUrl) }.getOrNull().orEmpty()
+            attemptDownloads(fresh, dest, onProgress, failures)?.let { return@withContext it }
+        }
+
+        dest.delete()
+        val refused = failures.any { it == "403" }
+        throw ImportException(
+            if (refused) {
+                "TikTok refused the media download (403) on every mirror. Open the post once " +
+                    "in TikTok, then share it again."
+            } else {
+                "Couldn't download that media (${failures.distinct().take(3).joinToString(", ")})."
+            }
+        )
+    }
+
+    private fun attemptDownloads(
+        candidates: List<MediaCandidate>,
+        dest: File,
+        onProgress: (Float) -> Unit,
+        failures: MutableList<String>
+    ): MediaDownload? {
+        for (candidate in candidates) {
+            for (profile in HEADER_PROFILES) {
+                try {
+                    downloadTo(candidate.url, dest, profile, onProgress)
+                    return MediaDownload(dest, candidate.url, candidate.audioOnly, candidate.label)
+                } catch (t: Throwable) {
+                    dest.delete()
+                    val code = (t as? ImportHttpException)?.code
+                    failures += code?.toString() ?: (t.message ?: t.javaClass.simpleName)
+                    // A refusal is about the URL, not the headers: move on to the next one.
+                    if (code != null && code in URL_REFUSED_CODES) break
+                }
+            }
+        }
+        return null
+    }
+
     fun download(url: String, dest: File, onProgress: (Float) -> Unit = {}) {
-        val request = Request.Builder()
+        downloadTo(url, dest, HEADER_PROFILES.first(), onProgress)
+    }
+
+    private fun downloadTo(url: String, dest: File, profile: HeaderProfile, onProgress: (Float) -> Unit) {
+        val builder = Request.Builder()
             .url(url)
-            .header("User-Agent", MOBILE_UA)
-            .header("Referer", "https://www.tiktok.com/")
-            .build()
+            .header("User-Agent", profile.userAgent)
+            .header("Accept", "*/*")
+            .header("Accept-Language", "en-US,en;q=0.9")
+        profile.referer?.let { builder.header("Referer", it) }
 
         dest.parentFile?.mkdirs()
-        client.newCall(request).execute().use { response ->
+        client.newCall(builder.build()).execute().use { response ->
             if (!response.isSuccessful) throw ImportHttpException(response.code, "Download failed (${response.code})")
             val body = response.body ?: throw ImportException("Empty download")
             val total = body.contentLength()
@@ -192,14 +280,13 @@ class MediaResolver(
 
     /** Used for cover art, where a hard size cap keeps memory use predictable. */
     fun downloadSmall(url: String, dest: File, maxBytes: Long) {
-        val request = Request.Builder()
+        val builder = Request.Builder()
             .url(url)
             .header("User-Agent", MOBILE_UA)
             .header("Referer", "https://www.tiktok.com/")
-            .build()
 
         dest.parentFile?.mkdirs()
-        client.newCall(request).execute().use { response ->
+        client.newCall(builder.build()).execute().use { response ->
             if (!response.isSuccessful) throw ImportHttpException(response.code, "Cover download failed (${response.code})")
             val body = response.body ?: throw ImportException("Empty cover download")
             body.byteStream().use { input ->
@@ -228,6 +315,22 @@ class MediaResolver(
         const val MOBILE_UA =
             "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) " +
                 "Chrome/124.0.0.0 Mobile Safari/537.36"
+
+        const val DESKTOP_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
+                "Chrome/124.0.0.0 Safari/537.36"
+
+        private const val TIKTOK_REFERER = "https://www.tiktok.com/"
+
+        /** Tried in order when a host answers with something other than the file. */
+        private val HEADER_PROFILES = listOf(
+            HeaderProfile("app", MOBILE_UA, TIKTOK_REFERER),
+            HeaderProfile("plain", MOBILE_UA, null),
+            HeaderProfile("desktop", DESKTOP_UA, TIKTOK_REFERER)
+        )
+
+        /** Codes that mean "this URL is not for you", where another URL may still work. */
+        private val URL_REFUSED_CODES = setOf(401, 403, 404, 410, 429)
 
         fun defaultStrategies(client: OkHttpClient): List<ResolveStrategy> = listOf(
             DirectMediaStrategy(client),
@@ -328,6 +431,12 @@ class TikTokPageStrategy(private val client: OkHttpClient) : ResolveStrategy {
                 "tiktok"
             ).orEmpty()
 
+            val videoCandidates = listOfNotNull(
+                video?.optString("playAddr")?.takeIf { it.startsWith("http") },
+                video?.optString("downloadAddr")?.takeIf { it.startsWith("http") },
+                video?.optJSONArray("bitrateInfo")?.let { bitrateUrl(it) }
+            ).map { MediaResolver.normalizeUrl(it).orEmpty() }.filter { it.isNotEmpty() }.distinct()
+
             Track(
                 videoUrl = MediaResolver.normalizeUrl(videoUrl),
                 audioUrl = MediaResolver.normalizeUrl(audioUrl),
@@ -339,6 +448,13 @@ class TikTokPageStrategy(private val client: OkHttpClient) : ResolveStrategy {
                 durationMs = (video?.optLong("duration") ?: 0L) * 1000L,
                 canonicalUrl = canonicalUrl,
                 source = "tiktok",
+                candidates = videoCandidates.map {
+                    MediaCandidate(it, audioOnly = false, label = "page-video")
+                } + listOfNotNull(
+                    MediaResolver.normalizeUrl(audioUrl)?.let {
+                        MediaCandidate(it, audioOnly = true, label = "page-audio")
+                    }
+                )
                 // stats is read so a future "saves/likes" sort has the data available.
             ).also { stats?.optLong("playCount") }
         }
@@ -400,10 +516,7 @@ class TikwmStrategy(private val client: OkHttpClient) : ResolveStrategy {
     override fun supports(url: String) = MediaResolver.isTikTok(url)
 
     override suspend fun resolve(url: String): Track = withContext(Dispatchers.IO) {
-        val encoded = URLEncoder.encode(url, StandardCharsets.UTF_8.name())
-        val body = MediaResolver.httpGet(client, "https://tikwm.com/api/?url=$encoded&hd=1")
-        val data = JSONObject(body).optJSONObject("data") ?: throw ImportException("No video data")
-
+        val data = fetchData(url)
         val musicInfo = data.optJSONObject("music_info")
         val author = data.optJSONObject("author")
         Track(
@@ -416,8 +529,34 @@ class TikwmStrategy(private val client: OkHttpClient) : ResolveStrategy {
             coverUrl = data.optString("cover").takeIf { it.startsWith("http") },
             durationMs = data.optLong("duration") * 1000L,
             canonicalUrl = url,
-            source = "tiktok"
+            source = "tiktok",
+            candidates = candidatesFrom(data)
         )
+    }
+
+    /**
+     * Fresh, plainly downloadable media URLs for a post, with no metadata.
+     * Used when TikTok refuses the URLs its own page handed out.
+     */
+    suspend fun mediaOnly(url: String): List<MediaCandidate> = withContext(Dispatchers.IO) {
+        candidatesFrom(fetchData(url))
+    }
+
+    private fun fetchData(url: String): JSONObject {
+        val encoded = URLEncoder.encode(url, StandardCharsets.UTF_8.name())
+        val body = MediaResolver.httpGet(client, "https://tikwm.com/api/?url=$encoded&hd=1")
+        return JSONObject(body).optJSONObject("data") ?: throw ImportException("No video data")
+    }
+
+    private fun candidatesFrom(data: JSONObject): List<MediaCandidate> {
+        val video = listOf("play", "hdplay", "wmplay").mapNotNull { key ->
+            data.optString(key).takeIf { it.startsWith("http") }
+                ?.let { MediaCandidate(it, audioOnly = false, label = "mirror-$key") }
+        }
+        val audio = data.optJSONObject("music_info")?.optString("play")
+            ?.takeIf { it.startsWith("http") }
+            ?.let { MediaCandidate(it, audioOnly = true, label = "mirror-audio") }
+        return (video + listOfNotNull(audio)).distinctBy { it.url }
     }
 }
 

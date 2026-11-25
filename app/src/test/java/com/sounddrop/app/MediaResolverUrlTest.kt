@@ -41,6 +41,30 @@ class MediaResolverUrlTest {
     }
 
     @Test
+    fun `media candidates keep the primary url first and drop repeats`() {
+        val track = com.sounddrop.app.net.Track(
+            videoUrl = "https://cdn.example/a.mp4",
+            audioUrl = "https://cdn.example/a.mp3",
+            title = "t",
+            author = "a",
+            coverUrl = null,
+            durationMs = 0L,
+            canonicalUrl = "https://www.tiktok.com/@a/video/1",
+            candidates = listOf(
+                com.sounddrop.app.net.MediaCandidate("https://cdn.example/a.mp4", false, "alt"),
+                com.sounddrop.app.net.MediaCandidate("https://cdn.example/b.mp4", false, "alt")
+            )
+        )
+        val urls = track.orderedCandidates().map { it.url }
+        assertEquals(
+            listOf("https://cdn.example/a.mp4", "https://cdn.example/a.mp3", "https://cdn.example/b.mp4"),
+            urls
+        )
+        assertTrue(track.orderedCandidates().last().audioOnly == false)
+        assertTrue(track.orderedCandidates()[1].audioOnly)
+    }
+
+    @Test
     fun `host detection keeps tiktok short links`() {
         assertTrue(MediaResolver.isTikTok("https://vm.tiktok.com/ABC/"))
         assertTrue(MediaResolver.isTikTok("https://www.tiktok.com/@a/video/1"))

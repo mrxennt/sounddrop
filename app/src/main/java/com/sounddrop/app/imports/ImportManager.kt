@@ -86,7 +86,7 @@ class ImportManager(
 
     private suspend fun run(job: Job, label: String) {
         val cacheVideo = File(context.cacheDir, "tt_${job.id}.mp4")
-        val cacheAudio = File(context.cacheDir, "tt_${job.id}.mp3")
+        val cacheMedia = File(context.cacheDir, "tt_${job.id}.media")
         var savedAudio: File? = null
         var savedCover: File? = null
 
@@ -104,36 +104,39 @@ class ImportManager(
             var durationMs = 0L
             var audioFile: File? = null
 
-            if (track.videoUrl != null) {
-                resolver.download(track.videoUrl, cacheVideo) { fraction ->
-                    update(job.id) { it.copy(progress = fraction * 0.7f) }
-                }
+            if (!track.hasMedia) {
+                throw ImportException("No playable audio or video was found for that post.")
+            }
+
+            // The resolver tries every URL the source offered, so a single
+            // refused host (TikTok answers 403 to its own signed URLs) no
+            // longer fails the import.
+            val media = resolver.downloadMedia(track, cacheMedia) { fraction ->
+                update(job.id) { it.copy(progress = fraction * 0.7f) }
+            }
+
+            if (media.audioOnly) {
+                // The source gave us the sound itself, so there is nothing to extract.
+                val extension = media.url.substringAfterLast('.', "mp3")
+                    .substringBefore('?')
+                    .take(4)
+                    .ifBlank { "mp3" }
+                val output = File(soundsDir, "$base.$extension")
+                media.file.copyTo(output, overwrite = true)
+                durationMs = track.durationMs
+                audioFile = output
+            } else {
                 update(job.id) { it.copy(stage = Stage.EXTRACTING, progress = 0.75f) }
 
                 val output = File(soundsDir, "$base.m4a")
                 val result = try {
-                    AudioExtractor.extractAudio(cacheVideo, output)
+                    AudioExtractor.extractAudio(media.file, output)
                 } catch (t: Throwable) {
                     output.delete()
                     throw t
                 }
                 durationMs = result.durationMs
                 audioFile = output
-            } else if (track.audioUrl != null) {
-                // No video URL, but the source gave us the track itself.
-                resolver.download(track.audioUrl, cacheAudio) { fraction ->
-                    update(job.id) { it.copy(progress = fraction * 0.7f) }
-                }
-                val extension = track.audioUrl.substringAfterLast('.', "mp3")
-                    .substringBefore('?')
-                    .take(4)
-                    .ifBlank { "mp3" }
-                val output = File(soundsDir, "$base.$extension")
-                cacheAudio.copyTo(output, overwrite = true)
-                durationMs = track.durationMs
-                audioFile = output
-            } else {
-                throw ImportException("No playable audio or video was found for that post.")
             }
 
             val audio = audioFile ?: throw ImportException("Nothing was saved for that post")
@@ -228,7 +231,7 @@ class ImportManager(
             }
         } finally {
             cacheVideo.delete()
-            cacheAudio.delete()
+            cacheMedia.delete()
         }
     }
 

@@ -14,3 +14,10 @@ build/
 .externalNativeBuild
 .cxx
 local.properties
+
+# Local build tooling (SDK copy, mirror init script, logs)
+.androidsdk/
+.mirror-init.gradle
+sdk-setup.log
+rel.log
+trace.log
