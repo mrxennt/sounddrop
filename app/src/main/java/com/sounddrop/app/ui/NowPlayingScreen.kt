@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -43,8 +45,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -60,12 +60,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogWindowProvider
 import coil.compose.AsyncImage
 import com.sounddrop.app.audio.PlayerController
@@ -77,6 +80,87 @@ import java.util.Locale
 import kotlin.math.min
 
 private val PLAYER_TABS = listOf("Up Next", "Details", "Options")
+
+/**
+ * The player's measurement and type decisions, in one place: a 4/8/12/16/20/24
+ * rhythm on a single 24dp gutter, a four-step type ramp (title, artist, time,
+ * label) and the three tiers of the transport row.
+ */
+private object PlayerSpec {
+    val gutter = 24.dp
+
+    val artToTitle = 24.dp
+    val titleToArtist = 6.dp
+    val artistToScrubber = 20.dp
+    val scrubberToTimes = 4.dp
+    val timesToTransport = 12.dp
+    val transportToTabs = 20.dp
+    val tabsToContent = 8.dp
+
+    val artCorner = 30.dp
+    val artShadow = 28.dp
+
+    val playSize = 76.dp
+    val playGlyph = 34.dp
+    val skipGlyph = 32.dp
+    val auxGlyph = 24.dp
+
+    val tabHeight = 44.dp
+    val tabPillWidth = 18.dp
+    val tabPillHeight = 3.dp
+
+    val rowCorner = 14.dp
+
+    /** Title: the one piece of type that is allowed to be loud. */
+    @Composable
+    fun title() = MaterialTheme.typography.headlineSmall.copy(
+        fontSize = 26.sp,
+        lineHeight = 30.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.4).sp
+    )
+
+    /** Artist: quiet, so the title keeps its rank. */
+    @Composable
+    fun artist() = MaterialTheme.typography.bodyMedium.copy(
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        fontWeight = FontWeight.Medium,
+        letterSpacing = 0.1.sp
+    )
+
+    /** Times: tabular figures so the digits don't shuffle as playback ticks. */
+    @Composable
+    fun time() = MaterialTheme.typography.labelSmall.copy(
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        fontWeight = FontWeight.Medium,
+        fontFeatureSettings = "tnum",
+        letterSpacing = 0.2.sp
+    )
+
+    @Composable
+    fun tab(selected: Boolean) = MaterialTheme.typography.labelLarge.copy(
+        fontSize = 13.sp,
+        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+        letterSpacing = 0.1.sp
+    )
+
+    @Composable
+    fun rowTitle(current: Boolean) = MaterialTheme.typography.bodyLarge.copy(
+        fontSize = 15.sp,
+        fontWeight = if (current) FontWeight.SemiBold else FontWeight.Medium
+    )
+
+    @Composable
+    fun rowMeta() = MaterialTheme.typography.bodySmall.copy(
+        fontSize = 12.sp,
+        lineHeight = 16.sp
+    )
+
+    @Composable
+    fun section() = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+}
 
 /**
  * The immersive player: pulled up from the stripe under the mini player, it covers
@@ -118,13 +202,21 @@ fun NowPlayingScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
+                    // Opaque on purpose: the library behind must never show through.
                     Brush.verticalGradient(
-                        listOf(Color(0xFF241028), Color(0xFF120E19), Color(0xFF0A0A0F))
+                        listOf(
+                            lerp(
+                                MaterialTheme.colorScheme.background,
+                                MaterialTheme.colorScheme.primaryContainer,
+                                0.9f
+                            ),
+                            MaterialTheme.colorScheme.surface,
+                            MaterialTheme.colorScheme.background
+                        )
                     )
                 )
         ) {
-            // A blurred copy of the artwork sits behind everything for the glow the
-            // design has, with a scrim so the text stays readable.
+            // The artwork glows behind everything, only light enough to be felt.
             val cover = sound.coverPath
             if (cover != null && File(cover).exists()) {
                 AsyncImage(
@@ -141,9 +233,9 @@ fun NowPlayingScreen(
                         .background(
                             Brush.verticalGradient(
                                 listOf(
-                                    Color(0xCC0A0A0F),
-                                    Color(0xE60A0A0F),
-                                    Color(0xFF0A0A0F)
+                                    Color(0xA00A0A0F),
+                                    Color(0xD90A0A0F),
+                                    MaterialTheme.colorScheme.background
                                 )
                             )
                         )
@@ -155,18 +247,9 @@ fun NowPlayingScreen(
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(horizontal = 24.dp)
+                    .padding(horizontal = PlayerSpec.gutter)
+                    .padding(top = 8.dp)
             ) {
-                Text(
-                    text = "Now Playing",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 6.dp)
-                )
-
                 BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
@@ -174,65 +257,67 @@ fun NowPlayingScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     val side = min(maxWidth.value, maxHeight.value).dp
-                    Box(Modifier.shadow(28.dp, RoundedCornerShape(30.dp))) {
-                        CoverArt(path = sound.coverPath, size = side, corner = 30.dp)
+                    Box(Modifier.shadow(PlayerSpec.artShadow, RoundedCornerShape(PlayerSpec.artCorner))) {
+                        CoverArt(
+                            path = sound.coverPath,
+                            size = side,
+                            corner = PlayerSpec.artCorner
+                        )
                     }
                 }
 
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(PlayerSpec.artToTitle))
                 Text(
                     text = sound.title,
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
+                    style = PlayerSpec.title(),
+                    color = MaterialTheme.colorScheme.onBackground,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(PlayerSpec.titleToArtist))
                 Text(
                     text = sound.author.ifBlank { "TikTok" },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.secondary,
+                    style = PlayerSpec.artist(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(PlayerSpec.artistToScrubber))
                 WaveformScrubber(
                     peaks = peaks,
                     positionMs = state.positionMs,
                     durationMs = state.durationMs,
                     onSeek = onSeek
                 )
+                Spacer(Modifier.height(PlayerSpec.scrubberToTimes))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
                         text = formatDuration(state.positionMs),
-                        style = MaterialTheme.typography.labelSmall,
+                        style = PlayerSpec.time(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = buildString {
-                            if (state.speed != 1f) append("${state.speed}x · ")
-                            if (state.repeatOne) append("repeat one · ")
-                            append(formatDuration(state.durationMs))
-                        },
-                        style = MaterialTheme.typography.labelSmall,
+                        text = formatDuration(state.durationMs),
+                        style = PlayerSpec.time(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(PlayerSpec.timesToTransport))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
+                    // Third tier: the modifiers, small and quiet until they are on.
                     IconButton(onClick = onToggleShuffle) {
                         Icon(
                             imageVector = Icons.Rounded.Shuffle,
@@ -241,30 +326,32 @@ fun NowPlayingScreen(
                             else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    // Second tier: skipping.
                     IconButton(onClick = onPrevious) {
                         Icon(
                             imageVector = Icons.Rounded.SkipPrevious,
                             contentDescription = "Previous",
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size(PlayerSpec.skipGlyph)
                         )
                     }
+                    // First tier: the one thing the screen is for.
                     FilledIconButton(
                         onClick = onToggle,
                         shape = CircleShape,
-                        modifier = Modifier.size(74.dp)
+                        modifier = Modifier.size(PlayerSpec.playSize)
                     ) {
                         Icon(
                             imageVector = if (state.isPlaying) Icons.Rounded.Pause
                             else Icons.Rounded.PlayArrow,
                             contentDescription = if (state.isPlaying) "Pause" else "Play",
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size(PlayerSpec.playGlyph)
                         )
                     }
                     IconButton(onClick = onNext) {
                         Icon(
                             imageVector = Icons.Rounded.SkipNext,
                             contentDescription = "Next",
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size(PlayerSpec.skipGlyph)
                         )
                     }
                     IconButton(onClick = onCycleRepeat) {
@@ -282,27 +369,16 @@ fun NowPlayingScreen(
                     }
                 }
 
+                Spacer(Modifier.height(PlayerSpec.transportToTabs))
                 var tab by remember { mutableIntStateOf(0) }
-                TabRow(
-                    selectedTabIndex = tab,
-                    containerColor = Color.Transparent,
-                    contentColor = MaterialTheme.colorScheme.onBackground,
-                    divider = {}
-                ) {
-                    PLAYER_TABS.forEachIndexed { index, label ->
-                        Tab(
-                            selected = tab == index,
-                            onClick = { tab = index },
-                            text = { Text(label, maxLines = 1) }
-                        )
-                    }
-                }
+                PlayerTabs(selected = tab, onSelect = { tab = it })
+                Spacer(Modifier.height(PlayerSpec.tabsToContent))
 
                 Box(
                     modifier = Modifier
                         .weight(0.85f)
                         .fillMaxWidth()
-                        .padding(bottom = 20.dp)
+                        .padding(bottom = 16.dp)
                 ) {
                     when (tab) {
                         0 -> UpNextList(state = state, onJump = onJump)
@@ -320,6 +396,50 @@ fun NowPlayingScreen(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+/** Tabs as quiet labels with a short pill under the one that is open. */
+@Composable
+private fun PlayerTabs(selected: Int, onSelect: (Int) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(PlayerSpec.tabHeight),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        PLAYER_TABS.forEachIndexed { index, label ->
+            val isSelected = index == selected
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .selectable(
+                        selected = isSelected,
+                        role = Role.Tab,
+                        onClick = { onSelect(index) }
+                    ),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = label,
+                    style = PlayerSpec.tab(isSelected),
+                    color = if (isSelected) MaterialTheme.colorScheme.onBackground
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+                Spacer(Modifier.height(6.dp))
+                Box(
+                    Modifier
+                        .size(width = PlayerSpec.tabPillWidth, height = PlayerSpec.tabPillHeight)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(
+                            if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent
+                        )
+                )
             }
         }
     }
@@ -379,13 +499,14 @@ private fun UpNextList(state: PlayerController.State, onJump: (Int) -> Unit) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable { onJump(index) }
+                    // No inner horizontal padding: rows line up with the title above.
+                    .clip(RoundedCornerShape(PlayerSpec.rowCorner))
                     .background(
                         if (current) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
                         else Color.Transparent
                     )
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                    .clickable { onJump(index) }
+                    .padding(vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 CoverArt(path = sound.coverPath, size = 44.dp, corner = 10.dp)
@@ -395,13 +516,13 @@ private fun UpNextList(state: PlayerController.State, onJump: (Int) -> Unit) {
                         text = sound.title,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        fontWeight = if (current) FontWeight.Bold else FontWeight.Medium,
-                        color = if (current) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onBackground
+                        style = PlayerSpec.rowTitle(current),
+                        // One signal for "this is the one that's loaded": the row tint.
+                        color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
                         text = sound.author.ifBlank { "TikTok" },
-                        style = MaterialTheme.typography.bodySmall,
+                        style = PlayerSpec.rowMeta(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -409,7 +530,7 @@ private fun UpNextList(state: PlayerController.State, onJump: (Int) -> Unit) {
                 }
                 Text(
                     text = formatDuration(sound.durationMs),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = PlayerSpec.rowMeta(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -437,19 +558,19 @@ private fun SoundDetails(
             Text(
                 text = sound.caption,
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onBackground
             )
             Spacer(Modifier.height(12.dp))
         }
 
         Text(
             text = "${state.index + 1} of ${state.queue.size} in the queue · saved $saved",
-            style = MaterialTheme.typography.bodySmall,
+            style = PlayerSpec.rowMeta(),
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Text(
             text = "Played ${sound.playCount} ${if (sound.playCount == 1) "time" else "times"}",
-            style = MaterialTheme.typography.bodySmall,
+            style = PlayerSpec.rowMeta(),
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
@@ -461,7 +582,7 @@ private fun SoundDetails(
             }
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilledTonalButton(onClick = onTrim) {
                 Icon(Icons.Rounded.ContentCut, contentDescription = null, Modifier.size(18.dp))
@@ -521,9 +642,9 @@ private fun PlaybackOptions(
             )
         }
 
-        Spacer(Modifier.height(12.dp))
-        Text("Speed", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(16.dp))
+        Text("Speed", style = PlayerSpec.section())
+        Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf(0.75f, 1f, 1.25f, 1.5f).forEach { speed ->
                 FilterChip(
@@ -534,14 +655,13 @@ private fun PlaybackOptions(
             }
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(16.dp))
         Text(
             text = state.sleepRemainingMs?.let { "Sleep timer · ${formatDuration(it)} left" }
                 ?: "Sleep timer",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold
+            style = PlayerSpec.section()
         )
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf(0, 5, 15, 30, 60).forEach { minutes ->
                 FilterChip(
