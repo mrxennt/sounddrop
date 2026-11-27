@@ -72,6 +72,7 @@ fun AppRoot(app: SoundDropApp, shareTick: Int) {
     var detailId by remember { mutableStateOf<Long?>(null) }
     var trimId by remember { mutableStateOf<Long?>(null) }
     var queueOpen by remember { mutableStateOf(false) }
+    var nowPlaying by remember { mutableStateOf(false) }
 
     val detailSound = sounds.firstOrNull { it.id == detailId }
     val trimSound = sounds.firstOrNull { it.id == trimId }
@@ -141,6 +142,11 @@ fun AppRoot(app: SoundDropApp, shareTick: Int) {
         }
     }
 
+    // A stopped player has nothing to show, so the full-screen player never lingers.
+    LaunchedEffect(playerState.current) {
+        if (playerState.current == null) nowPlaying = false
+    }
+
     // Close a detail screen whose playlist disappeared (deleted elsewhere).
     LaunchedEffect(openPlaylistId, playlists) {
         val id = openPlaylistId
@@ -165,7 +171,8 @@ fun AppRoot(app: SoundDropApp, shareTick: Int) {
                         onPrevious = { app.player.previous() },
                         onSeek = { app.player.seekTo(it) },
                         onClose = { app.player.stop() },
-                        onOpenQueue = { queueOpen = true }
+                        onOpenQueue = { queueOpen = true },
+                        onExpand = { nowPlaying = true }
                     )
                 }
                 NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
@@ -285,6 +292,37 @@ fun AppRoot(app: SoundDropApp, shareTick: Int) {
             onCycleRepeat = { app.player.cycleRepeat() },
             onSpeed = { app.player.setSpeed(it) },
             onSleep = { app.player.setSleepTimer(it) }
+        )
+    }
+
+    if (nowPlaying && playerState.current != null) {
+        NowPlayingScreen(
+            state = playerState,
+            peaks = peaks,
+            onClose = { nowPlaying = false },
+            onToggle = { app.player.toggle() },
+            onNext = { app.player.next() },
+            onPrevious = { app.player.previous() },
+            onSeek = { app.player.seekTo(it) },
+            onToggleShuffle = { app.player.toggleShuffle() },
+            onCycleRepeat = { app.player.cycleRepeat() },
+            onJump = { app.player.jumpTo(it) },
+            onSpeed = { app.player.setSpeed(it) },
+            onSleep = { app.player.setSleepTimer(it) },
+            onOpenSource = {
+                playerState.current?.let { sound ->
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse(sound.sourceUrl))
+                        )
+                    }
+                }
+                showMessage("Opening the original post")
+            },
+            onTrim = {
+                nowPlaying = false
+                playerState.current?.let { trimId = it.id }
+            }
         )
     }
 
