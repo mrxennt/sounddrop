@@ -3,7 +3,23 @@ package com.sounddrop.app.ui
 import android.os.Build
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,6 +59,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -57,7 +74,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
@@ -72,6 +91,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogWindowProvider
 import coil.compose.AsyncImage
 import com.sounddrop.app.audio.PlayerController
+import com.sounddrop.app.data.Sound
 import com.sounddrop.app.util.formatDuration
 import java.io.File
 import java.text.SimpleDateFormat
@@ -187,6 +207,12 @@ fun NowPlayingScreen(
 ) {
     val sound = state.current ?: return
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val palette = accentPalette()
+    val accent by animateColorAsState(
+        targetValue = palette[sound.id.mod(palette.size)],
+        animationSpec = tween(900, easing = FastOutSlowInEasing),
+        label = "accent"
+    )
 
     ModalBottomSheet(
         onDismissRequest = onClose,
@@ -194,53 +220,14 @@ fun NowPlayingScreen(
         containerColor = Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onBackground,
         scrimColor = Color.Black.copy(alpha = 0.55f),
-        dragHandle = { SheetStripe() }
+        // No handle slot: it would cut the wash off with a bare strip of scrim.
+        // The stripe is drawn inside the player instead, over the gradient.
+        dragHandle = null
     ) {
         // The player hides the status and navigation bars: it is the whole screen.
         ImmersiveWindow()
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    // Opaque on purpose: the library behind must never show through.
-                    Brush.verticalGradient(
-                        listOf(
-                            lerp(
-                                MaterialTheme.colorScheme.background,
-                                MaterialTheme.colorScheme.primaryContainer,
-                                0.9f
-                            ),
-                            MaterialTheme.colorScheme.surface,
-                            MaterialTheme.colorScheme.background
-                        )
-                    )
-                )
-        ) {
-            // The artwork glows behind everything, only light enough to be felt.
-            val cover = sound.coverPath
-            if (cover != null && File(cover).exists()) {
-                AsyncImage(
-                    model = File(cover),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .blur(64.dp)
-                )
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    Color(0xA00A0A0F),
-                                    Color(0xD90A0A0F),
-                                    MaterialTheme.colorScheme.background
-                                )
-                            )
-                        )
-                )
-            }
+        Box(modifier = Modifier.fillMaxSize()) {
+            PlayerBackdrop(sound, accent)
 
             Column(
                 modifier = Modifier
@@ -248,8 +235,8 @@ fun NowPlayingScreen(
                     .statusBarsPadding()
                     .navigationBarsPadding()
                     .padding(horizontal = PlayerSpec.gutter)
-                    .padding(top = 8.dp)
             ) {
+                SheetStripe()
                 BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
@@ -257,12 +244,27 @@ fun NowPlayingScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     val side = min(maxWidth.value, maxHeight.value).dp
-                    Box(Modifier.shadow(PlayerSpec.artShadow, RoundedCornerShape(PlayerSpec.artCorner))) {
-                        CoverArt(
-                            path = sound.coverPath,
-                            size = side,
-                            corner = PlayerSpec.artCorner
-                        )
+                    Box(
+                        Modifier
+                            .shadow(PlayerSpec.artShadow, RoundedCornerShape(PlayerSpec.artCorner))
+                            .border(
+                                width = 1.dp,
+                                color = Color.White.copy(alpha = 0.07f),
+                                shape = RoundedCornerShape(PlayerSpec.artCorner)
+                            )
+                    ) {
+                        // Skipping to the next sound fades the new cover in over the old one.
+                        Crossfade(
+                            targetState = sound,
+                            animationSpec = tween(420, easing = FastOutSlowInEasing),
+                            label = "artwork"
+                        ) { shown ->
+                            CoverArt(
+                                path = shown.coverPath,
+                                size = side,
+                                corner = PlayerSpec.artCorner
+                            )
+                        }
                     }
                 }
 
@@ -338,14 +340,60 @@ fun NowPlayingScreen(
                     FilledIconButton(
                         onClick = onToggle,
                         shape = CircleShape,
-                        modifier = Modifier.size(PlayerSpec.playSize)
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = Color.Transparent,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier
+                            .size(PlayerSpec.playSize)
+                            .shadow(18.dp, CircleShape)
+                            .background(
+                                // Lit from above: the button reads as a sphere, not a sticker.
+                                Brush.verticalGradient(
+                                    listOf(
+                                        lerp(
+                                            MaterialTheme.colorScheme.primary,
+                                            Color.White,
+                                            0.12f
+                                        ),
+                                        MaterialTheme.colorScheme.primary,
+                                        lerp(
+                                            MaterialTheme.colorScheme.primary,
+                                            MaterialTheme.colorScheme.primaryContainer,
+                                            0.55f
+                                        )
+                                    )
+                                ),
+                                CircleShape
+                            )
                     ) {
-                        Icon(
-                            imageVector = if (state.isPlaying) Icons.Rounded.Pause
-                            else Icons.Rounded.PlayArrow,
-                            contentDescription = if (state.isPlaying) "Pause" else "Play",
-                            modifier = Modifier.size(PlayerSpec.playGlyph)
-                        )
+                        AnimatedContent(
+                            targetState = state.isPlaying,
+                            contentAlignment = Alignment.Center,
+                            transitionSpec = {
+                                (
+                                    fadeIn(tween(160)) +
+                                        scaleIn(
+                                            initialScale = 0.72f,
+                                            animationSpec = tween(
+                                                240,
+                                                easing = LinearOutSlowInEasing
+                                            )
+                                        )
+                                    ).togetherWith(
+                                    fadeOut(tween(110)) +
+                                        scaleOut(targetScale = 0.86f, animationSpec = tween(110))
+                                )
+                            },
+                            label = "playPause"
+                        ) { playing ->
+                            Icon(
+                                imageVector = if (playing) Icons.Rounded.Pause
+                                else Icons.Rounded.PlayArrow,
+                                contentDescription = if (playing) "Pause" else "Play",
+                                modifier = Modifier.size(PlayerSpec.playGlyph)
+                            )
+                        }
                     }
                     IconButton(onClick = onNext) {
                         Icon(
@@ -380,24 +428,141 @@ fun NowPlayingScreen(
                         .fillMaxWidth()
                         .padding(bottom = 16.dp)
                 ) {
-                    when (tab) {
-                        0 -> UpNextList(state = state, onJump = onJump)
-                        1 -> SoundDetails(
-                            state = state,
-                            onOpenSource = onOpenSource,
-                            onTrim = onTrim
-                        )
-                        else -> PlaybackOptions(
-                            state = state,
-                            onToggleShuffle = onToggleShuffle,
-                            onCycleRepeat = onCycleRepeat,
-                            onSpeed = onSpeed,
-                            onSleep = onSleep
-                        )
+                    // Tabs slide a little the way they were chosen, and fade in.
+                    AnimatedContent(
+                        targetState = tab,
+                        transitionSpec = {
+                            val forward = targetState > initialState
+                            val enter = slideInHorizontally(
+                                animationSpec = tween(300, easing = FastOutSlowInEasing)
+                            ) { width -> (width / 14) * if (forward) 1 else -1 } +
+                                fadeIn(tween(230, delayMillis = 30))
+                            val exit = slideOutHorizontally(
+                                animationSpec = tween(240, easing = FastOutSlowInEasing)
+                            ) { width -> (-width / 20) * if (forward) 1 else -1 } +
+                                fadeOut(tween(140))
+                            enter togetherWith exit
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                        label = "tabContent"
+                    ) { index ->
+                        when (index) {
+                            0 -> UpNextList(state = state, onJump = onJump)
+                            1 -> SoundDetails(
+                                state = state,
+                                onOpenSource = onOpenSource,
+                                onTrim = onTrim
+                            )
+                            else -> PlaybackOptions(
+                                state = state,
+                                onToggleShuffle = onToggleShuffle,
+                                onCycleRepeat = onCycleRepeat,
+                                onSpeed = onSpeed,
+                                onSleep = onSleep
+                            )
+                        }
                     }
+                    // Long lists dissolve into the background instead of being cut off.
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(28.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        Color.Transparent,
+                                        MaterialTheme.colorScheme.background
+                                    )
+                                )
+                            )
+                    )
                 }
             }
         }
+    }
+}
+
+/**
+ * The wash behind the player: one dark tint per sound, cross-faded so changing
+ * track reads as a shift in light rather than a cut, plus a soft bloom under
+ * the artwork so that light has a source.
+ */
+@Composable
+private fun PlayerBackdrop(sound: Sound, accent: Color) {
+    val base = MaterialTheme.colorScheme.background
+    val surface = MaterialTheme.colorScheme.surface
+    val bloom = MaterialTheme.colorScheme.primary
+    val cover = sound.coverPath
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .drawBehind {
+                // Opaque on purpose: the library behind must never show through.
+                drawRect(
+                    Brush.verticalGradient(
+                        0f to lerp(base, accent, 0.95f),
+                        0.45f to lerp(base, surface, 0.9f),
+                        1f to base
+                    )
+                )
+                drawRect(
+                    Brush.radialGradient(
+                        colors = listOf(bloom.copy(alpha = 0.14f), Color.Transparent),
+                        center = Offset(size.width * 0.5f, size.height * 0.24f),
+                        radius = size.width * 0.8f
+                    )
+                )
+            }
+    ) {
+        // The artwork glows behind everything, only light enough to be felt.
+        if (cover != null && File(cover).exists()) {
+            Crossfade(
+                targetState = cover,
+                animationSpec = tween(650, easing = FastOutSlowInEasing),
+                label = "coverGlow"
+            ) { path ->
+                AsyncImage(
+                    model = File(path),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .blur(70.dp)
+                )
+            }
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color(0xA00A0A0F),
+                                Color(0xD90A0A0F),
+                                base
+                            )
+                        )
+                    )
+            )
+        }
+    }
+}
+
+/**
+ * Four dark, on-brand tints to choose from. Kept in the theme's own hues so the
+ * player never drifts away from the rest of the app.
+ */
+@Composable
+private fun accentPalette(): List<Color> {
+    val scheme = MaterialTheme.colorScheme
+    return remember(scheme) {
+        listOf(
+            scheme.primaryContainer,
+            lerp(scheme.background, scheme.primary, 0.22f),
+            scheme.secondaryContainer,
+            lerp(scheme.background, scheme.secondary, 0.16f)
+        )
     }
 }
 
@@ -432,9 +597,15 @@ private fun PlayerTabs(selected: Int, onSelect: (Int) -> Unit) {
                     maxLines = 1
                 )
                 Spacer(Modifier.height(6.dp))
+                // The pill slides out of the label it belongs to and back into it.
+                val pillWidth by animateDpAsState(
+                    targetValue = if (isSelected) PlayerSpec.tabPillWidth else 0.dp,
+                    animationSpec = spring(dampingRatio = 0.75f, stiffness = 900f),
+                    label = "pill"
+                )
                 Box(
                     Modifier
-                        .size(width = PlayerSpec.tabPillWidth, height = PlayerSpec.tabPillHeight)
+                        .size(width = pillWidth, height = PlayerSpec.tabPillHeight)
                         .clip(RoundedCornerShape(2.dp))
                         .background(
                             if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent
@@ -496,15 +667,22 @@ private fun UpNextList(state: PlayerController.State, onJump: (Int) -> Unit) {
     LazyColumn(modifier = Modifier.fillMaxSize()) {
         itemsIndexed(state.queue, key = { _, sound -> sound.id }) { index, sound ->
             val current = index == state.index
+            // The queue changes one track at a time, so the tint travels with it.
+            val tint by animateColorAsState(
+                targetValue = if (current) {
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                } else {
+                    Color.Transparent
+                },
+                animationSpec = tween(320, easing = FastOutSlowInEasing),
+                label = "rowTint"
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     // No inner horizontal padding: rows line up with the title above.
                     .clip(RoundedCornerShape(PlayerSpec.rowCorner))
-                    .background(
-                        if (current) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                        else Color.Transparent
-                    )
+                    .background(tint)
                     .clickable { onJump(index) }
                     .padding(vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically

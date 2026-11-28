@@ -18,6 +18,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 
@@ -40,6 +43,13 @@ fun WaveformScrubber(
     val progress = (positionMs.toFloat() / safeDuration).coerceIn(0f, 1f)
     val playedColor = MaterialTheme.colorScheme.primary
     val trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+    // The played bars run from the accent into the secondary hue, left to right.
+    val playedBrush = Brush.horizontalGradient(
+        listOf(
+            playedColor,
+            lerp(playedColor, MaterialTheme.colorScheme.secondary, 0.55f)
+        )
+    )
 
     Box(
         modifier
@@ -92,7 +102,8 @@ fun WaveformScrubber(
                 val height = (fraction * size.height).coerceAtLeast(2.dp.toPx())
                 val x = index * slot + (slot - barWidth) / 2f
                 drawRoundRect(
-                    color = if (index.toFloat() / bars.size <= shown) playedColor else trackColor,
+                    brush = if (index.toFloat() / bars.size <= shown) playedBrush
+                    else SolidColor(trackColor),
                     topLeft = Offset(x, (size.height - height) / 2f),
                     size = Size(barWidth, height),
                     cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
